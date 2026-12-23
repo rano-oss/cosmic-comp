@@ -3,7 +3,10 @@
 use crate::{shell::SessionLock, state::State, utils::prelude::*};
 use smithay::{
     output::Output,
-    reexports::wayland_server::{Resource, protocol::wl_output::WlOutput},
+    reexports::{
+        wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
+        wayland_server::{Resource, protocol::wl_output::WlOutput},
+    },
     utils::Size,
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
@@ -53,6 +56,26 @@ impl SessionLockHandler for State {
 
         for output in shell.outputs() {
             self.backend.schedule_render(output);
+        }
+    }
+
+    fn lock_destroyed(&mut self, lock: &ExtSessionLockV1) {
+        let mut shell = self.common.shell.write();
+        if shell
+            .session_lock
+            .as_ref()
+            .is_some_and(|session_lock| session_lock.ext_session_lock == *lock)
+        {
+            shell.session_lock = None;
+
+            let seats = shell.seats.iter().cloned().collect::<Vec<_>>();
+            for seat in &seats {
+                self.common.idle_notifier_state.notify_activity(seat);
+            }
+
+            for output in shell.outputs() {
+                self.backend.schedule_render(output);
+            }
         }
     }
 

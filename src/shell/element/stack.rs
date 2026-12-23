@@ -1543,17 +1543,10 @@ impl KeyboardTarget<State> for CosmicStack {
         serial: Serial,
         time: InputTime,
     ) {
-        let active = self.keyboard_leave_if_previous(seat, data, serial);
         self.0.with_program(|p| {
-            if !p.group_focused.load(Ordering::SeqCst) {
-                KeyboardTarget::repeat(
-                    &p.windows.lock().unwrap()[active],
-                    seat,
-                    data,
-                    keycode,
-                    serial,
-                    time,
-                )
+            p.keyboard_leave_if_previous(seat, data, serial);
+            if !p.group_focused {
+                KeyboardTarget::repeat(&p.windows[p.active], seat, data, keycode, serial, time)
             }
         })
     }
