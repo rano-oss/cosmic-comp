@@ -5,8 +5,11 @@ use crate::{
     shell::Shell,
     state::{BackendData, State},
     utils::prelude::OutputExt,
-    wayland::protocols::{
-        output_configuration::OutputConfigurationState, workspace::WorkspaceUpdateGuard,
+    wayland::{
+        handlers::input_method::{apply_saved_active_layout, sync_input_method_with_layout},
+        protocols::{
+            output_configuration::OutputConfigurationState, workspace::WorkspaceUpdateGuard,
+        },
     },
 };
 use anyhow::Context;
@@ -207,11 +210,6 @@ impl Config {
         // Listen for updates to the toolkit config
         if let Ok(tk_config) = cosmic_config::Config::new("com.system76.CosmicTk", 1) {
             fn handle_new_toolkit_config(config: CosmicTk, state: &mut State) {
-                if cosmic::icon_theme::default() != config.icon_theme {
-                    cosmic::icon_theme::set_default(config.icon_theme.clone());
-                    state.common.update_xwayland_settings();
-                }
-
                 let mut workspace_guard = state.common.workspace_state.update();
                 state.common.shell.write().update_toolkit(
                     config,
@@ -837,6 +835,8 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut 
                         if let Err(err) = keyboard.set_xkb_config(state, xkb_config_to_wl(&value)) {
                             error!(?err, "Failed to load provided xkb config");
                             // TODO Revert to default?
+                        } else {
+                            sync_input_method_with_layout(state, &seat, &value.layout);
                         }
 
                         // Press and release the numlock key to update modifiers.
@@ -943,6 +943,27 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut 
                     state.common.update_config();
                 }
             }
+            "active_layout" => {
+                state.common.config.cosmic_conf.active_layout =
+                    get_config(&config, "active_layout");
+                apply_saved_active_layout(state);
+            }
+            "input_method_map" => {
+                state.common.config.cosmic_conf.input_method_map =
+                    get_config(&config, "input_method_map");
+                let layout = state.common.config.cosmic_conf.xkb_config.layout.clone();
+                let seats = state
+                    .common
+                    .shell
+                    .read()
+                    .seats
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for seat in seats {
+                    sync_input_method_with_layout(state, &seat, &layout);
+                }
+            }
             "descale_xwayland" => {
                 let new = get_config::<XwaylandDescaling>(&config, "descale_xwayland");
                 if new != state.common.config.cosmic_conf.descale_xwayland {
@@ -958,6 +979,28 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut 
                         .common
                         .xwayland_reset_eavesdropping(SERIAL_COUNTER.next_serial());
                 }
+            }
+            "xwayland_ei_no_prompt" => {
+                state.common.config.cosmic_conf.xwayland_ei_no_prompt =
+                    get_config::<bool>(&config, "xwayland_ei_no_prompt");
+                state
+                    .common
+                    .xwayland_ei
+                    .revalidate(&state.common.config.cosmic_conf);
+            }
+            "xwayland_ei_apps" => {
+                let new = get_config(&config, "xwayland_ei_apps");
+                let old =
+                    std::mem::replace(&mut state.common.config.cosmic_conf.xwayland_ei_apps, new);
+                state
+                    .common
+                    .xwayland_ei
+                    .saved_apps_removed(&old, &state.common.config.cosmic_conf.xwayland_ei_apps);
+                state
+                    .common
+                    .xwayland_ei
+                    .revalidate(&state.common.config.cosmic_conf);
+                state.publish_xwayland_ei_session();
             }
             "focus_follows_cursor" => {
                 let new = get_config::<bool>(&config, "focus_follows_cursor");
@@ -1003,6 +1046,13 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut 
             "cursor_shake_to_find" => {
                 let new = get_config::<bool>(&config, "cursor_shake_to_find");
                 state.common.config.cosmic_conf.cursor_shake_to_find = new;
+            }
+            "cursor_size" => {
+                let new = get_config::<Option<u32>>(&config, "cursor_size");
+                if new != state.common.config.cosmic_conf.cursor_size {
+                    state.common.config.cosmic_conf.cursor_size = new;
+                    crate::backend::render::cursor::reload_cursors(state);
+                }
             }
             "cursor_hide" => {
                 let new = get_config::<CursorHideConfig>(&config, "cursor_hide");

@@ -822,6 +822,18 @@ impl KeyboardTarget<State> for KeyboardFocusTarget {
             inner.key(seat, data, key, state, serial, time);
         }
     }
+    fn key_repeat(
+        &self,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        if let Some(inner) = self.inner_keyboard_target() {
+            inner.key_repeat(seat, data, key, serial, time);
+        }
+    }
     fn modifiers(
         &self,
         seat: &Seat<State>,

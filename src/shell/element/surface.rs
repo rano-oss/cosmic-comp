@@ -213,7 +213,7 @@ struct GlobalGeometry(Mutex<Option<Rectangle<i32, Global>>>);
 
 impl CosmicSurface {
     pub fn title(&self) -> String {
-        match self.0.underlying_surface() {
+        let title = match self.0.underlying_surface() {
             WindowSurface::Wayland(toplevel) => with_states(toplevel.wl_surface(), |states| {
                 states
                     .data_map
@@ -226,7 +226,8 @@ impl CosmicSurface {
                     .unwrap_or_default()
             }),
             WindowSurface::X11(surface) => surface.title().replace('\0', ""),
-        }
+        };
+        title.replace(['\u{2029}', '\u{85}', '\u{1c}', '\u{1d}', '\u{1e}'], " ")
     }
 
     pub fn corner_radius(&self, geometry_size: Size<i32, Logical>) -> Option<[u8; 4]> {
@@ -1122,6 +1123,23 @@ impl KeyboardTarget<State> for CosmicSurface {
             }
             WindowSurface::X11(x11) => {
                 KeyboardTarget::key(x11, seat, data, key, state, serial, time)
+            }
+        }
+    }
+    fn key_repeat(
+        &self,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        match self.0.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                KeyboardTarget::key_repeat(toplevel.wl_surface(), seat, data, key, serial, time)
+            }
+            WindowSurface::X11(x11) => {
+                KeyboardTarget::key_repeat(x11, seat, data, key, serial, time)
             }
         }
     }

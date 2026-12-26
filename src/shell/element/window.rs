@@ -1,3 +1,4 @@
+use crate::backend::render::hollow::HollowShaderElement;
 use crate::{
     backend::render::{
         IndicatorShader, Key, Usage, cursor::CursorState, element::AsGlowRenderer,
@@ -26,9 +27,8 @@ use smithay::{
         renderer::{
             ImportAll, ImportMem, Renderer,
             element::{Element, Id as RendererId, Kind, RenderElement, UnderlyingStorage},
-            gles::element::PixelShaderElement,
             glow::GlowRenderer,
-            utils::{CommitCounter, DamageSet, OpaqueRegions},
+            utils::{CommitCounter, DamageSet, OpaqueRegions, with_renderer_surface_state},
         },
     },
     desktop::{WindowSurfaceType, space::SpaceElement},
@@ -63,15 +63,7 @@ use smithay::{
     },
     wayland::{pointer_constraints::with_pointer_constraint, seat::WaylandFocus},
 };
-use std::{
-    borrow::Cow,
-    fmt,
-    hash::Hash,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
-    },
-};
+use std::{borrow::Cow, fmt, hash::Hash, mem, sync::Arc};
 use wayland_backend::server::ObjectId;
 
 use super::CosmicSurface;
@@ -93,16 +85,17 @@ impl fmt::Debug for CosmicWindow {
 #[derive(Debug)]
 pub struct CosmicWindowInternal {
     pub(super) window: CosmicSurface,
-    activated: AtomicBool,
+    activated: bool,
+    /// Activation state as of the client's last commit (a change triggers a header redraw)
+    committed_activated: bool,
     /// TODO: This needs to be per seat
-    pointer_entered: AtomicU8,
-    last_title: Mutex<String>,
-    tiled: AtomicBool,
-    theme: Mutex<cosmic::Theme>,
-    appearance_conf: Mutex<AppearanceConfig>,
+    pointer_entered: Option<Focus>,
+    last_title: String,
+    tiled: bool,
+    theme: cosmic::Theme,
+    appearance_conf: AppearanceConfig,
 }
 
-#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Focus {
     Header = 1,
@@ -160,25 +153,15 @@ impl Focus {
             Focus::Header => CursorIcon::Default,
         }
     }
-
-    /// # Safety
-    /// `value` must be in the range of `Focus`
-    pub unsafe fn from_u8(value: u8) -> Option<Focus> {
-        match value {
-            0 => None,
-            focus => unsafe { Some(std::mem::transmute::<u8, Focus>(focus)) },
-        }
-    }
 }
 
 impl CosmicWindowInternal {
-    pub fn swap_focus(&self, focus: Option<Focus>) -> Option<Focus> {
-        let value = focus.map_or(0, |x| x as u8);
-        unsafe { Focus::from_u8(self.pointer_entered.swap(value, Ordering::SeqCst)) }
+    pub fn swap_focus(&mut self, focus: Option<Focus>) -> Option<Focus> {
+        mem::replace(&mut self.pointer_entered, focus)
     }
 
     pub fn current_focus(&self) -> Option<Focus> {
-        unsafe { Focus::from_u8(self.pointer_entered.load(Ordering::SeqCst)) }
+        self.pointer_entered
     }
 
     /// returns if the window has any current or pending server-side decorations
@@ -188,7 +171,7 @@ impl CosmicWindowInternal {
 
     /// returns if the window is currently tiled
     pub fn is_tiled(&self) -> bool {
-        self.tiled.load(Ordering::Acquire)
+        self.tiled
     }
 
     fn has_tiled_state(&self) -> bool {
@@ -215,12 +198,13 @@ impl CosmicWindow {
         CosmicWindow(IcedElement::new(
             CosmicWindowInternal {
                 window,
-                activated: AtomicBool::new(false),
-                pointer_entered: AtomicU8::new(0),
-                last_title: Mutex::new(last_title),
-                tiled: AtomicBool::new(false),
-                theme: Mutex::new(theme.clone()),
-                appearance_conf: Mutex::new(appearance),
+                activated: false,
+                pointer_entered: None,
+                last_title,
+                tiled: false,
+                theme: theme.clone(),
+                appearance_conf: appearance,
+                committed_activated: false,
             },
             (width, SSD_HEIGHT),
             handle,
@@ -260,14 +244,21 @@ impl CosmicWindow {
 
     pub fn on_commit(&self, surface: &WlSurface) {
         let mut geo = None;
+        let mut activation_changed = false;
         self.0.with_program(|p| {
             if &p.window == surface {
                 p.window.0.on_commit();
                 geo = Some(p.window.geometry());
+                let activated = p.window.is_activated(false);
+                activation_changed =
+                    mem::replace(&mut p.committed_activated, activated) != activated;
             }
         });
         if let Some(geo) = geo {
             self.0.resize(Size::from((geo.size.w, SSD_HEIGHT)));
+        }
+        if activation_changed {
+            self.0.force_update();
         }
     }
 
@@ -377,9 +368,8 @@ impl CosmicWindow {
         };
 
         self.0.with_program(|p| {
-            let theme = p.theme.lock().unwrap();
-            let frosted = if theme.cosmic().frosted_windows {
-                (theme.cosmic().frosted as u8 + 1) as usize
+            let frosted = if p.theme.cosmic().frosted_windows {
+                (p.theme.cosmic().frosted as u8 + 1) as usize
             } else {
                 0
             };
@@ -414,25 +404,24 @@ impl CosmicWindow {
             let has_ssd = p.has_ssd(false);
             let is_tiled = p.is_tiled();
             let activated = p.window.is_activated(false);
-            let appearance = p.appearance_conf.lock().unwrap();
-            let theme = p.theme.lock().unwrap();
 
             if p.window.is_maximized(false) {
                 return None;
             }
 
-            let clip = (!is_tiled && appearance.clip_floating_windows)
-                || (is_tiled && appearance.clip_tiled_windows);
+            let clip = (!is_tiled && p.appearance_conf.clip_floating_windows)
+                || (is_tiled && p.appearance_conf.clip_tiled_windows);
             let should_draw_shadow = if is_tiled {
-                appearance.shadow_tiled_windows
+                p.appearance_conf.shadow_tiled_windows
             } else {
-                appearance.clip_floating_windows || has_ssd
+                p.appearance_conf.clip_floating_windows || has_ssd
             };
 
             if !should_draw_shadow {
                 return None;
             }
-            let mut radii = theme
+            let mut radii = p
+                .theme
                 .cosmic()
                 .radius_s()
                 .map(|x| if x < 4.0 { x } else { x + 4.0 })
@@ -469,7 +458,7 @@ impl CosmicWindow {
                     radii,
                     if activated { alpha } else { alpha * 0.75 },
                     output_scale.x,
-                    theme.cosmic().is_dark,
+                    p.theme.cosmic().is_dark,
                 ))
                 .into(),
             )
@@ -497,15 +486,23 @@ impl CosmicWindow {
                 p.is_tiled(),
                 p.window.is_maximized(false),
                 p.theme
-                    .lock()
-                    .unwrap()
                     .cosmic()
                     .radius_s()
                     .map(|x| if x < 4.0 { x } else { x + 4.0 })
                     .map(|x| x.round() as u8),
-                *p.appearance_conf.lock().unwrap(),
+                p.appearance_conf,
             )
         });
+        let has_buffer = self.0.with_program(|p| {
+            p.window.wl_surface().is_some_and(|surface| {
+                with_renderer_surface_state(&surface, |state| state.buffer().is_some())
+                    .unwrap_or(false)
+            })
+        });
+        if !has_buffer {
+            return;
+        }
+
         let clip = ((!is_tiled && appearance.clip_floating_windows)
             || (is_tiled && appearance.clip_tiled_windows))
             && !is_maximized;
@@ -529,7 +526,7 @@ impl CosmicWindow {
         let (mut geo, bg_divider) = self.0.with_program(|p| {
             (
                 SpaceElement::geometry(&p.window).to_f64(),
-                p.theme.lock().unwrap().cosmic().bg_divider(),
+                p.theme.cosmic().bg_divider(),
             )
         });
         geo.loc += location.to_f64().to_logical(scale);
@@ -545,15 +542,19 @@ impl CosmicWindow {
                 CosmicMappedKey(CosmicMappedKeyInner::Window(Arc::downgrade(&self.0.0)));
 
             let (r, g, b, a) = bg_divider.into_components();
-            let elem = CosmicWindowRenderElement::Border(IndicatorShader::element(
-                renderer,
-                Key::Window(Usage::Border, window_key.clone()),
-                geo.to_i32_round().as_local(),
+            let elem = CosmicWindowRenderElement::Border(HollowShaderElement::outline(
+                IndicatorShader::element(
+                    renderer,
+                    Key::Window(Usage::Border, window_key.clone()),
+                    geo.to_i32_round().as_local(),
+                    1,
+                    radii,
+                    a * alpha,
+                    scale.x,
+                    [r, g, b],
+                ),
                 1,
                 radii,
-                a * alpha,
-                scale.x,
-                [r, g, b],
             ));
             push_above(elem);
         }
@@ -564,9 +565,8 @@ impl CosmicWindow {
                 radii[0] = 0;
                 radii[1] = 0;
             }
-            let theme = p.theme.lock().unwrap();
-            let frosted = if theme.cosmic().frosted_windows {
-                (theme.cosmic().frosted as u8 + 1) as usize
+            let frosted = if p.theme.cosmic().frosted_windows {
+                (p.theme.cosmic().frosted as u8 + 1) as usize
             } else {
                 0
             };
@@ -607,19 +607,18 @@ impl CosmicWindow {
     pub(crate) fn set_theme(&self, mut theme: cosmic::Theme) {
         theme.transparent = theme.cosmic().frosted_windows;
         self.0.with_program(|p| {
-            *p.theme.lock().unwrap() = theme.clone();
+            p.theme = theme.clone();
         });
         self.0.set_theme(theme);
     }
 
     pub fn update_appearance_conf(&self, appearance: &AppearanceConfig) {
         self.0.with_program(|p| {
-            let mut conf = p.appearance_conf.lock().unwrap();
-            if &*conf != appearance {
-                *conf = *appearance;
+            if p.appearance_conf != *appearance {
+                p.appearance_conf = *appearance;
                 if appearance.clip_floating_windows {
                     p.window.set_tiled(true);
-                } else if !p.tiled.load(Ordering::Acquire) {
+                } else if !p.tiled {
                     p.window.set_tiled(false);
                 }
                 p.window.send_configure();
@@ -646,7 +645,7 @@ impl CosmicWindow {
         self.0
             .with_program(|p| p.window.max_size_without_ssd())
             .map(|size| {
-                if self.0.with_program(|p| !p.window.is_decorated(false)) {
+                if size.h != 0 && self.0.with_program(|p| !p.window.is_decorated(false)) {
                     size + (0, SSD_HEIGHT).into()
                 } else {
                     size
@@ -656,8 +655,8 @@ impl CosmicWindow {
 
     pub fn set_tiled(&self, tiled: bool) {
         self.0.with_program(|p| {
-            p.tiled.store(tiled, Ordering::Release);
-            if !p.appearance_conf.lock().unwrap().clip_floating_windows {
+            p.tiled = tiled;
+            if !p.appearance_conf.clip_floating_windows {
                 p.window.set_tiled(tiled);
             }
         });
@@ -667,18 +666,15 @@ impl CosmicWindow {
         self.0.with_program(|p| {
             let has_ssd = p.has_ssd(false);
             let is_tiled = p.is_tiled();
-            let appearance = p.appearance_conf.lock().unwrap();
 
-            let clip = ((!is_tiled && appearance.clip_floating_windows)
-                || (is_tiled && appearance.clip_tiled_windows))
+            let clip = ((!is_tiled && p.appearance_conf.clip_floating_windows)
+                || (is_tiled && p.appearance_conf.clip_tiled_windows))
                 && !p.window.is_maximized(false);
-            let round =
-                (!is_tiled || appearance.clip_tiled_windows) && !p.window.is_maximized(false);
+            let round = (!is_tiled || p.appearance_conf.clip_tiled_windows)
+                && !p.window.is_maximized(false);
             let radii = if round {
                 {
                     p.theme
-                        .lock()
-                        .unwrap()
                         .cosmic()
                         .radius_s()
                         .map(|x| if x < 4.0 { x } else { x + 4.0 })
@@ -875,13 +871,14 @@ pub struct DefaultDecorations;
 impl Decorations<CosmicWindowInternal, Message> for DefaultDecorations {
     fn view(&self, win: &CosmicWindowInternal) -> cosmic::Element<'_, Message> {
         let sharp_corners = win.window.is_maximized(false)
-            || (win.is_tiled() && !win.appearance_conf.lock().unwrap().clip_tiled_windows);
+            || (win.is_tiled() && !win.appearance_conf.clip_tiled_windows);
 
         let mut header = cosmic::widget::header_bar()
-            .title(win.last_title.lock().unwrap().clone())
+            .title(win.last_title.clone())
             .on_drag(Message::DragStart)
             .on_close(Message::Close)
             .focused(win.window.is_activated(false))
+            .maximized(win.window.is_maximized(false))
             .on_double_click(Message::Maximize)
             .on_right_click(Message::Menu)
             .is_ssd(true)
@@ -926,14 +923,11 @@ impl SpaceElement for CosmicWindow {
             .is_some()
     }
     fn set_activate(&self, activated: bool) {
-        if self
-            .0
-            .with_program(|p| p.activated.load(Ordering::SeqCst) != activated)
-        {
+        if self.0.with_program(|p| p.activated != activated) {
             SpaceElement::set_activate(&self.0, activated);
             self.0.force_redraw();
             self.0.with_program(|p| {
-                p.activated.store(activated, Ordering::SeqCst);
+                p.activated = activated;
                 SpaceElement::set_activate(&p.window, activated);
             });
         }
@@ -971,9 +965,8 @@ impl SpaceElement for CosmicWindow {
             }
 
             let title = p.window.title();
-            let mut last_title = p.last_title.lock().unwrap();
-            if *last_title != title {
-                *last_title = title;
+            if p.last_title != title {
+                p.last_title = title;
                 true
             } else {
                 false
@@ -1013,6 +1006,18 @@ impl KeyboardTarget<State> for CosmicWindow {
         self.0
             .with_program(|p| KeyboardTarget::key(&p.window, seat, data, key, state, serial, time))
     }
+    fn key_repeat(
+        &self,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        self.0
+            .with_program(|p| KeyboardTarget::key_repeat(&p.window, seat, data, key, serial, time))
+    }
+
     fn modifiers(
         &self,
         seat: &Seat<State>,
@@ -1425,8 +1430,8 @@ impl WaylandFocus for CosmicWindow {
 
 pub enum CosmicWindowRenderElement<R: AsGlowRenderer + ImportAll + ImportMem> {
     Header(IcedRenderElement<R>),
-    Shadow(PixelShaderElement),
-    Border(PixelShaderElement),
+    Shadow(HollowShaderElement),
+    Border(HollowShaderElement),
     Window(SurfaceRenderElement<R>),
 }
 

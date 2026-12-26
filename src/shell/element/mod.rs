@@ -358,15 +358,19 @@ impl CosmicMapped {
         window.is_tiled(pending)
     }
 
-    pub fn set_fullscreen(&self, fullscreen: bool) {
-        for window in match &self.element {
-            CosmicMappedInternal::Stack(s) => {
-                Box::new(s.surfaces()) as Box<dyn Iterator<Item = CosmicSurface>>
+    pub fn set_fullscreen<S>(&self, window: &S, fullscreen: bool)
+    where
+        CosmicSurface: PartialEq<S>,
+    {
+        match &self.element {
+            CosmicMappedInternal::Stack(s) => s.set_fullscreen(window, fullscreen),
+            CosmicMappedInternal::Window(w) => {
+                let surface = w.surface();
+                if &surface == window {
+                    surface.set_fullscreen(fullscreen);
+                }
             }
-            CosmicMappedInternal::Window(w) => Box::new(std::iter::once(w.surface())),
             _ => unreachable!(),
-        } {
-            window.set_fullscreen(fullscreen);
         }
     }
 
@@ -1028,6 +1032,24 @@ impl KeyboardTarget<State> for CosmicMapped {
             _ => {}
         }
     }
+    fn key_repeat(
+        &self,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        match &self.element {
+            CosmicMappedInternal::Stack(s) => {
+                KeyboardTarget::key_repeat(s, seat, data, key, serial, time)
+            }
+            CosmicMappedInternal::Window(w) => {
+                KeyboardTarget::key_repeat(w, seat, data, key, serial, time)
+            }
+            _ => {}
+        }
+    }
     fn modifiers(
         &self,
         seat: &Seat<State>,
@@ -1131,7 +1153,7 @@ where
     ),
     GrabbedStack(RescaleRenderElement<self::stack::CosmicStackRenderElement<R>>),
     GrabbedWindow(RescaleRenderElement<self::window::CosmicWindowRenderElement<R>>),
-    FocusIndicator(PixelShaderElement),
+    FocusIndicator(crate::backend::render::hollow::HollowShaderElement),
     Overlay(PixelShaderElement),
     StackHoverIndicator(IcedRenderElement<R>),
     #[cfg(feature = "debug")]
@@ -1583,6 +1605,17 @@ where
     CosmicMappedRenderElement<R>: RenderElement<R>,
 {
     fn from(elem: PixelShaderElement) -> Self {
+        CosmicMappedRenderElement::FocusIndicator(elem.into())
+    }
+}
+
+impl<R> From<crate::backend::render::hollow::HollowShaderElement> for CosmicMappedRenderElement<R>
+where
+    R: AsGlowRenderer,
+    R::TextureId: 'static,
+    CosmicMappedRenderElement<R>: RenderElement<R>,
+{
+    fn from(elem: crate::backend::render::hollow::HollowShaderElement) -> Self {
         CosmicMappedRenderElement::FocusIndicator(elem)
     }
 }
