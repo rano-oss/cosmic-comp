@@ -23,7 +23,7 @@ use cosmic_comp_config::AppearanceConfig;
 use smithay::{
     backend::{
         drm::DrmNode,
-        input::{InputTime, KeyState, Keycode, TabletToolDescriptor},
+        input::{InputTime, KeyState, TabletToolDescriptor},
         renderer::{
             ImportAll, ImportMem, Renderer,
             element::{Element, Id as RendererId, Kind, RenderElement, UnderlyingStorage},
@@ -1008,12 +1008,14 @@ impl KeyboardTarget<State> for CosmicWindow {
     }
     fn key_repeat(
         &self,
-        _seat: &Seat<State>,
-        _data: &mut State,
-        _key: KeysymHandle<'_>,
-        _serial: Serial,
-        _time: InputTime,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
     ) {
+        self.0
+            .with_program(|p| KeyboardTarget::key_repeat(&p.window, seat, data, key, serial, time))
     }
 
     fn modifiers(
@@ -1025,17 +1027,6 @@ impl KeyboardTarget<State> for CosmicWindow {
     ) {
         self.0
             .with_program(|p| KeyboardTarget::modifiers(&p.window, seat, data, modifiers, serial))
-    }
-    fn repeat(
-        &self,
-        seat: &Seat<State>,
-        data: &mut State,
-        keycode: Keycode,
-        serial: Serial,
-        time: InputTime,
-    ) {
-        self.0
-            .with_program(|p| KeyboardTarget::repeat(&p.window, seat, data, keycode, serial, time))
     }
 }
 

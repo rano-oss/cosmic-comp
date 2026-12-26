@@ -12,7 +12,7 @@ use id_tree::NodeId;
 use smithay::{
     backend::{
         drm::DrmNode,
-        input::{InputTime, KeyState, Keycode},
+        input::{InputTime, KeyState},
         renderer::{
             element::{
                 Element, Kind, RenderElement, UnderlyingStorage,
@@ -1034,12 +1034,21 @@ impl KeyboardTarget<State> for CosmicMapped {
     }
     fn key_repeat(
         &self,
-        _seat: &Seat<State>,
-        _data: &mut State,
-        _key: KeysymHandle<'_>,
-        _serial: Serial,
-        _time: InputTime,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
     ) {
+        match &self.element {
+            CosmicMappedInternal::Stack(s) => {
+                KeyboardTarget::key_repeat(s, seat, data, key, serial, time)
+            }
+            CosmicMappedInternal::Window(w) => {
+                KeyboardTarget::key_repeat(w, seat, data, key, serial, time)
+            }
+            _ => {}
+        }
     }
     fn modifiers(
         &self,
@@ -1054,24 +1063,6 @@ impl KeyboardTarget<State> for CosmicMapped {
             }
             CosmicMappedInternal::Window(w) => {
                 KeyboardTarget::modifiers(w, seat, data, modifiers, serial)
-            }
-            _ => {}
-        }
-    }
-    fn repeat(
-        &self,
-        seat: &Seat<State>,
-        data: &mut State,
-        keycode: Keycode,
-        serial: Serial,
-        time: InputTime,
-    ) {
-        match &self.element {
-            CosmicMappedInternal::Stack(s) => {
-                KeyboardTarget::repeat(s, seat, data, keycode, serial, time)
-            }
-            CosmicMappedInternal::Window(w) => {
-                KeyboardTarget::repeat(w, seat, data, keycode, serial, time)
             }
             _ => {}
         }

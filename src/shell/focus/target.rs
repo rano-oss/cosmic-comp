@@ -16,7 +16,7 @@ use crate::{
 };
 use id_tree::NodeId;
 use smithay::{
-    backend::input::{InputTime, KeyState, Keycode, TabletToolDescriptor},
+    backend::input::{InputTime, KeyState, TabletToolDescriptor},
     desktop::{LayerSurface, PopupKind, WindowSurface, WindowSurfaceType, space::SpaceElement},
     input::{
         Seat,
@@ -824,12 +824,15 @@ impl KeyboardTarget<State> for KeyboardFocusTarget {
     }
     fn key_repeat(
         &self,
-        _seat: &Seat<State>,
-        _data: &mut State,
-        _key: KeysymHandle<'_>,
-        _serial: Serial,
-        _time: InputTime,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
     ) {
+        if let Some(inner) = self.inner_keyboard_target() {
+            inner.key_repeat(seat, data, key, serial, time);
+        }
     }
     fn modifiers(
         &self,
@@ -840,18 +843,6 @@ impl KeyboardTarget<State> for KeyboardFocusTarget {
     ) {
         if let Some(inner) = self.inner_keyboard_target() {
             inner.modifiers(seat, data, modifiers, serial);
-        }
-    }
-    fn repeat(
-        &self,
-        seat: &Seat<State>,
-        data: &mut State,
-        keycode: Keycode,
-        serial: Serial,
-        time: InputTime,
-    ) {
-        if let Some(inner) = self.inner_keyboard_target() {
-            inner.repeat(seat, data, keycode, serial, time);
         }
     }
     fn replace(

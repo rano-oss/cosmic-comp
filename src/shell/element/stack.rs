@@ -40,7 +40,7 @@ use shortcuts::action::{Direction, FocusDirection};
 use smithay::{
     backend::{
         drm::DrmNode,
-        input::{InputTime, KeyState, Keycode, TabletToolDescriptor},
+        input::{InputTime, KeyState, TabletToolDescriptor},
         renderer::{
             ImportAll, ImportMem, Renderer,
             element::{Element, Id as RendererId, Kind, RenderElement, UnderlyingStorage},
@@ -1513,12 +1513,18 @@ impl KeyboardTarget<State> for CosmicStack {
     }
     fn key_repeat(
         &self,
-        _seat: &Seat<State>,
-        _data: &mut State,
-        _key: KeysymHandle<'_>,
-        _serial: Serial,
-        _time: InputTime,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
     ) {
+        self.0.with_program(|p| {
+            p.keyboard_leave_if_previous(seat, data, serial);
+            if !p.group_focused {
+                KeyboardTarget::key_repeat(&p.windows[p.active], seat, data, key, serial, time)
+            }
+        })
     }
     fn modifiers(
         &self,
@@ -1533,21 +1539,6 @@ impl KeyboardTarget<State> for CosmicStack {
                 KeyboardTarget::modifiers(&p.windows[p.active], seat, data, modifiers, serial)
             }
             p.active_modifiers = modifiers;
-        })
-    }
-    fn repeat(
-        &self,
-        seat: &Seat<State>,
-        data: &mut State,
-        keycode: Keycode,
-        serial: Serial,
-        time: InputTime,
-    ) {
-        self.0.with_program(|p| {
-            p.keyboard_leave_if_previous(seat, data, serial);
-            if !p.group_focused {
-                KeyboardTarget::repeat(&p.windows[p.active], seat, data, keycode, serial, time)
-            }
         })
     }
 }

@@ -21,7 +21,7 @@ use std::{
 use smithay::{
     backend::{
         drm::DrmNode,
-        input::{InputTime, Keycode},
+        input::InputTime,
         renderer::{
             ImportAll, Renderer, buffer_has_alpha,
             element::{Kind, RenderElementStates, surface::KindEvaluation},
@@ -1128,12 +1128,20 @@ impl KeyboardTarget<State> for CosmicSurface {
     }
     fn key_repeat(
         &self,
-        _seat: &Seat<State>,
-        _data: &mut State,
-        _key: KeysymHandle<'_>,
-        _serial: Serial,
-        _time: InputTime,
+        seat: &Seat<State>,
+        data: &mut State,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
     ) {
+        match self.0.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                KeyboardTarget::key_repeat(toplevel.wl_surface(), seat, data, key, serial, time)
+            }
+            WindowSurface::X11(x11) => {
+                KeyboardTarget::key_repeat(x11, seat, data, key, serial, time)
+            }
+        }
     }
 
     fn modifiers(
@@ -1149,24 +1157,6 @@ impl KeyboardTarget<State> for CosmicSurface {
             }
             WindowSurface::X11(x11) => {
                 KeyboardTarget::modifiers(x11, seat, data, modifiers, serial)
-            }
-        }
-    }
-
-    fn repeat(
-        &self,
-        seat: &Seat<State>,
-        data: &mut State,
-        keycode: Keycode,
-        serial: smithay::utils::Serial,
-        time: InputTime,
-    ) {
-        match self.0.underlying_surface() {
-            WindowSurface::Wayland(toplevel) => {
-                KeyboardTarget::repeat(toplevel.wl_surface(), seat, data, keycode, serial, time)
-            }
-            WindowSurface::X11(x11) => {
-                KeyboardTarget::repeat(x11, seat, data, keycode, serial, time)
             }
         }
     }
